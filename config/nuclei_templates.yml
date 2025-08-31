@@ -1,0 +1,119 @@
+# Netra Curated Nuclei Templates Configuration
+# This file contains a curated list of Nuclei templates focused on OWASP Top 10 vulnerabilities
+
+# Template selection strategy:
+# - Focus on high-impact vulnerabilities
+# - Minimize false positives
+# - Prioritize reliable templates
+# - Cover OWASP Top 10 categories
+
+# Template categories to include
+include_categories:
+  - "owasp-top10"
+  - "cves"
+  - "vulnerabilities"
+  - "exposures"
+  - "misconfiguration"
+
+# Specific template tags to include
+include_tags:
+  - "sqli"
+  - "xss"
+  - "ssrf"
+  - "rce"
+  - "lfi"
+  - "idor"
+  - "csrf"
+  - "xxe"
+  - "ssl"
+  - "config"
+
+# Template severity levels to include
+severity:
+  - "critical"
+  - "high"
+  - "medium"
+
+# Template confidence levels to include
+confidence:
+  - "high"
+  - "medium"
+
+# Specific templates to include (by ID)
+templates:
+  - "cves"
+  - "http-vulnerabilities"
+  - "http-exposed-panels"
+  - "http-misconfigurations"
+  - "technologies"
+
+# Template authors to trust (recommended)
+trusted_authors:
+  - "projectdiscovery"
+  - "geeknik"
+  - "pikpikcu"
+  - "dwisiswant0"
+
+# Templates to exclude (to reduce false positives)
+exclude:
+  - "examples"
+  - "brute-force"
+  - "dns"
+  - "network"
+  - "headless"
+  - "workflows"
+  - "helpers"
+
+# Custom template configurations
+custom_config:
+  # HTTP configuration
+  http:
+    threads: 25
+    timeout: 10
+    retries: 1
+    max-size: 10485760  # 10MB
+
+  # Rate limiting
+  rate_limit: 150
+
+  # Headers
+  headers:
+    User-Agent: "NetraSecurityScanner/1.0"
+    X-Scanner: "Netra"
+
+  # Scope control
+  scope:
+    include: []
+    exclude: []
+    exclude-condition: "or"
+
+# Template-specific settings
+template_settings:
+  # SQL Injection templates
+  sqli:
+    severity: "high"
+    confidence: "high"
+    max-request: 3
+
+  # XSS templates
+  xss:
+    severity: "medium"
+    confidence: "high"
+    max-request: 2
+
+  # SSRF templates
+  ssrf:
+    severity: "high"
+    confidence: "medium"
+    max-request: 2
+
+# Update configuration
+update:
+  automatic: true
+  interval: "24h"  # Check for updates daily
+  timeout: "15m"
+
+# Logging configuration
+logging:
+  level: "error"
+  file: "/tmp/nuclei.log"

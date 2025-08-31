@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Netra Security Scan Report</title>
+    <style>
+        body { font-family: Arial, sans-serif; line-height: 1.6; margin: 0; padding: 20px; }
+        .header { background: #f4f4f4; padding: 20px; border-radius: 5px; margin-bottom: 20px; }
+        .summary { background: #e7f3fe; padding: 15px; border-radius: 5px; margin-bottom: 20px; }
+        .vuln { border: 1px solid #ddd; border-radius: 5px; margin-bottom: 15px; padding: 15px; }
+        .critical { border-left: 5px solid #d9534f; }
+        .high { border-left: 5px solid #f0ad4e; }
+        .medium { border-left: 5px solid #5bc0de; }
+        .low { border-left: 5px solid #5cb85c; }
+        .severity { font-weight: bold; }
+        .critical .severity { color: #d9534f; }
+        .high .severity { color: #f0ad4e; }
+        .medium .severity { color: #5bc0de; }
+        .low .severity { color: #5cb85c; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
+        th { background-color: #f2f2f2; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Netra Security Scan Report</h1>
+        <p><strong>Scan Date:</strong> {{ scan_date }}</p>
+        <p><strong>Scanner:</strong> {{ scanner_name }} v{{ scanner_version }}</p>
+    </div>
+    
+    <div class="summary">
+        <h2>Scan Summary</h2>
+        <table>
+            <tr>
+                <th>Critical</th>
+                <th>High</th>
+                <th>Medium</th>
+                <th>Low</th>
+                <th>Total</th>
+            </tr>
+            <tr>
+                <td>{{ summary.critical }}</td>
+                <td>{{ summary.high }}</td>
+                <td>{{ summary.medium }}</td>
+                <td>{{ summary.low }}</td>
+                <td>{{ summary.total }}</td>
+            </tr>
+        </table>
+    </div>
+    
+    <h2>Vulnerabilities</h2>
+    {% for vuln in vulnerabilities %}
+    <div class="vuln {{ vuln.severity }}">
+        <h3>{{ vuln.type }} <span class="severity">({{ vuln.severity }})</span></h3>
+        <p><strong>Target:</strong> {{ vuln.target }}</p>
+        <p><strong>Module:</strong> {{ vuln.module }}</p>
+        <p><strong>Details:</strong></p>
+        <pre>{{ vuln.details | tojson(indent=2) }}</pre>
+        {% if vuln.proof_of_concept %}
+        <p><strong>Proof of Concept:</strong></p>
+        <pre>{{ vuln.proof_of_concept }}</pre>
+        {% endif %}
+    </div>
+    {% else %}
+    <p>No vulnerabilities found.</p>
+    {% endfor %}
+</body>
+</html>
