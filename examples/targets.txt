@@ -1,0 +1,10 @@
+# Netra target list — one URL per line.
+# Lines beginning with '#' and blank lines are ignored.
+# Only include hosts you are AUTHORIZED to test.
+#
+# Usage:
+#   python -m scanner.main examples/targets.txt -t full
+#
+# Examples (replace with your authorized targets):
+# https://staging.example.com/product?id=1
+# https://staging.example.com/search?q=test

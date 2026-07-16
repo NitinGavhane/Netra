@@ -1,22 +1,19 @@
 """
-Netra Scanner Package
+Reporting package - data models and report generation.
 """
 
-from scanner.modules.sql_injection import SQLInjectionModule
-from scanner.modules.xss import XSSModule
-from scanner.modules.ssrf import SSRFModule
-from scanner.modules.nuclei_integration import NucleiIntegrationModule
+from scanner.reporting.models import (
+    Confidence,
+    Finding,
+    ScanResult,
+    Severity,
+)
+from scanner.reporting.report_generator import ReportGenerator
 
-def get_module_by_type(module_type: str):
-    """Get module class by type"""
-    modules = {
-        "sql": SQLInjectionModule,
-        "xss": XSSModule,
-        "ssrf": SSRFModule,
-        "nuclei": NucleiIntegrationModule
-    }
-    
-    if module_type not in modules:
-        raise ValueError(f"Unknown module type: {module_type}")
-    
-    return modules[module_type]
+__all__ = [
+    "Confidence",
+    "Finding",
+    "ScanResult",
+    "Severity",
+    "ReportGenerator",
+]

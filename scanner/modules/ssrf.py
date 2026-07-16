@@ -1,188 +1,161 @@
 """
-SSRF Module - Detects Server-Side Request Forgery vulnerabilities
+Server-Side Request Forgery (SSRF) Module.
+
+Tests URL parameters and forwarding headers by pointing them at internal
+addresses and cloud metadata endpoints, then inspects the response for strong
+evidence that the server actually fetched the internal resource (a leaked
+``/etc/passwd``, cloud metadata markers, or private-range banners).
+
+Note: purely reflection-based detection cannot confirm *blind* SSRF. Findings
+here are reported at medium confidence at best; blind cases require an
+out-of-band (OOB) interaction server to confirm, which is out of scope for this
+lightweight module and is called out in the remediation guidance.
 """
 
-import requests
+from __future__ import annotations
+
 import re
-from typing import Dict, Any
+from typing import List
+
 from scanner.modules.base_module import BaseModule
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+from scanner.reporting.models import Confidence, Finding, Severity
+from scanner.utils.helpers import get_query_params, has_query_params, set_query_param
+from scanner.utils.http_utils import safe_request
+
+SSRF_PAYLOADS = [
+    "http://127.0.0.1/",
+    "http://localhost/",
+    "http://[::1]/",
+    "http://169.254.169.254/latest/meta-data/",  # AWS IMDS
+    "http://metadata.google.internal/computeMetadata/v1/",  # GCP
+    "http://100.100.100.200/latest/meta-data/",  # Alibaba
+    "file:///etc/passwd",
+    "http://2130706433/",  # 127.0.0.1 as a decimal integer
+]
+
+FORWARDING_HEADERS = [
+    "X-Forwarded-For",
+    "X-Real-IP",
+    "X-Forwarded-Host",
+    "X-Original-URL",
+    "X-Rewrite-URL",
+    "Referer",
+]
+
+# Strong evidence patterns - chosen so they appear only when the server actually
+# fetched the internal resource, NOT merely because the payload was reflected.
+# (The injected payload is stripped from the body before matching; see
+# ``_find_evidence``.)
+EVIDENCE_PATTERNS = [
+    (r"root:[^:]*:0:0:", "Linux /etc/passwd contents leaked"),
+    (r"\bami-id\b|iam/security-credentials|ASIA[0-9A-Z]{16}", "AWS instance metadata leaked"),
+    (r"Metadata-Flavor:\s*Google", "GCP metadata leaked"),
+    (r"EC2MetadataService|instance-data\.ec2", "Cloud metadata service reachable"),
+]
+_EVIDENCE_RE = [(re.compile(p, re.IGNORECASE), desc) for p, desc in EVIDENCE_PATTERNS]
+
+REMEDIATION = (
+    "Validate and allow-list outbound URLs, resolve and block private/link-local "
+    "IP ranges (including decimal/hex/IPv6 encodings), disable unused URL schemes "
+    "(file://, gopher://), and require IMDSv2 with hop-limit 1 on AWS. Confirm "
+    "blind cases with an out-of-band interaction server."
+)
+REFERENCES = [
+    "https://owasp.org/Top10/A10_2021-Server-Side_Request_Forgery_%28SSRF%29/",
+    "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html",
+]
+
 
 class SSRFModule(BaseModule):
-    def __init__(self, config):
-        super().__init__(config)
-        # Test payloads for SSRF
-        self.test_payloads = [
-            "http://localhost/",
-            "http://127.0.0.1/",
-            "http://0.0.0.0/",
-            "http://[::1]/",
-            "file:///etc/passwd",
-            "gopher://127.0.0.1:22/",
-            "dict://127.0.0.1:22/",
-            "http://169.254.169.254/",  # AWS metadata endpoint
-            "http://metadata.google.internal/",  # GCP metadata endpoint
-            "http://169.254.169.254/latest/meta-data/",  # AWS metadata
-            "http://localhost:22/",
-            "http://127.0.0.1:22/",
-            "http://2130706433/",  # 127.0.0.1 in decimal
-            "http://0x7f000001/",  # 127.0.0.1 in hex
-            "http://0177.0.0.1/",  # 127.0.0.1 in octal
-        ]
-        
-        # Patterns to detect internal IP addresses or sensitive data in responses
-        self.internal_patterns = [
-            r"root:.*:0:0:",
-            r"172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3}",
-            r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}",
-            r"192\.168\.\d{1,3}\.\d{1,3}",
-            r"EC2MetadataService",  # AWS metadata service indicator
-            r"instance-data",  # AWS metadata
-            r"metadata\.google",  # GCP metadata
-            r"Microsoft Azure",  # Azure indicator
-        ]
-    
-    def scan(self, target: str) -> Dict[str, Any]:
-        """Scan for SSRF vulnerabilities"""
-        findings = []
-        
-        # Test for SSRF in URL parameters
-        if "?" in target:
-            findings.extend(self._test_url_parameters(target))
-        
-        # Test for SSRF in headers
+    name = "SSRF"
+
+    def scan(self, target: str) -> List[Finding]:
+        findings: List[Finding] = []
+        if has_query_params(target):
+            findings.extend(self._test_parameters(target))
         findings.extend(self._test_headers(target))
-        
-        return {
-            "vulnerabilities": findings,
-            "scan_status": "completed",
-            "total_tests": len(self.test_payloads)
-        }
-    
-    def _test_url_parameters(self, url: str) -> list:
-        """Test URL parameters for SSRF"""
-        findings = []
-        parsed_url = urlparse(url)
-        query_params = parse_qs(parsed_url.query)
-        
-        for param in query_params:
-            for payload in self.test_payloads:
-                test_url = self._inject_payload(url, param, payload)
-                if self._is_vulnerable(test_url, payload):
-                    finding = self.create_finding(
-                        "Server-Side Request Forgery (SSRF)",
-                        {
-                            "parameter": param,
-                            "payload": payload,
-                            "url": test_url,
-                            "vulnerability_type": "URL Parameter SSRF"
-                        }
-                    )
-                    findings.append(finding)
-        
         return findings
-    
-    def _test_headers(self, url: str) -> list:
-        """Test HTTP headers for SSRF"""
-        findings = []
-        
-        # Headers that might be vulnerable to SSRF
-        test_headers = [
-            "X-Forwarded-For",
-            "X-Real-IP",
-            "X-Forwarded-Host",
-            "X-Host",
-            "X-Original-URL",
-            "Referer",
-            "Origin"
-        ]
-        
-        for header in test_headers:
-            for payload in self.test_payloads:
-                try:
-                    headers = {header: payload}
-                    response = requests.get(
-                        url,
-                        headers=headers,
-                        timeout=self.config['general']['request_timeout'],
-                        verify=False
-                    )
-                    
-                    if self._check_response_for_ssrf(response, payload):
-                        finding = self.create_finding(
-                            "Server-Side Request Forgery (SSRF)",
-                            {
-                                "header": header,
-                                "payload": payload,
-                                "url": url,
-                                "vulnerability_type": "Header-Based SSRF"
-                            }
-                        )
-                        findings.append(finding)
-                except requests.RequestException:
+
+    def _test_parameters(self, url: str) -> List[Finding]:
+        findings: List[Finding] = []
+        for param in get_query_params(url):
+            for payload in SSRF_PAYLOADS:
+                response = safe_request(
+                    self.session,
+                    set_query_param(url, param, payload),
+                    timeout=self.timeout,
+                )
+                if response is None:
                     continue
-        
+                evidence = self._find_evidence(response.text, payload)
+                if evidence:
+                    findings.append(
+                        self._build_finding(url, payload, evidence, parameter=param)
+                    )
+                    break  # one confirmed payload per parameter is enough
         return findings
-    
-    def _inject_payload(self, url: str, param: str, payload: str) -> str:
-        """Inject payload into URL parameter"""
-        parsed = urlparse(url)
-        query_dict = parse_qs(parsed.query)
-        
-        # Replace the parameter value with our payload
-        if param in query_dict:
-            query_dict[param] = [payload]
-        
-        # Rebuild the URL
-        new_query = urlencode(query_dict, doseq=True)
-        return urlunparse((
-            parsed.scheme, 
-            parsed.netloc, 
-            parsed.path, 
-            parsed.params, 
-            new_query, 
-            parsed.fragment
-        ))
-    
-    def _is_vulnerable(self, url: str, payload: str) -> bool:
-        """Check if the URL is vulnerable to SSRF"""
-        try:
-            response = requests.get(
-                url, 
-                timeout=self.config['general']['request_timeout'],
-                headers={'User-Agent': self.config['general']['user_agent']},
-                verify=False
-            )
-            
-            return self._check_response_for_ssrf(response, payload)
-                    
-        except requests.RequestException as e:
-            # Sometimes SSRF vulnerabilities cause errors that reveal internal information
-            error_msg = str(e).lower()
-            for pattern in self.internal_patterns:
-                if re.search(pattern, error_msg, re.IGNORECASE):
-                    return True
-                    
-        return False
-    
-    def _check_response_for_ssrf(self, response, payload) -> bool:
-        """Check response for signs of SSRF vulnerability"""
-        content = response.text
-        
-        # Check if the response contains internal IP addresses or sensitive data
-        for pattern in self.internal_patterns:
-            if re.search(pattern, content, re.IGNORECASE):
-                return True
-        
-        # Check if the response indicates a local file was read
-        if "root:" in content and ":0:0:" in content:
-            return True
-        
-        # Check for specific cloud metadata service responses
-        if any(indicator in content for indicator in ["instance-id", "ami-id", "availability-zone"]):
-            return True
-        
-        # Check if the response time is significantly different (might indicate internal network access)
-        # This would need a baseline response time for comparison
-        
-        return False
+
+    def _test_headers(self, url: str) -> List[Finding]:
+        findings: List[Finding] = []
+        for header in FORWARDING_HEADERS:
+            for payload in SSRF_PAYLOADS:
+                response = safe_request(
+                    self.session,
+                    url,
+                    headers={header: payload},
+                    timeout=self.timeout,
+                )
+                if response is None:
+                    continue
+                evidence = self._find_evidence(response.text, payload)
+                if evidence:
+                    findings.append(
+                        self._build_finding(url, payload, evidence, header=header)
+                    )
+                    break
+        return findings
+
+    @staticmethod
+    def _find_evidence(body: str, payload: str) -> str:
+        # Remove the reflected payload (and its URL-encoded form) so that a page
+        # merely echoing the injected URL cannot trigger an evidence match.
+        from urllib.parse import quote
+
+        cleaned = body.replace(payload, "").replace(quote(payload, safe=""), "")
+        for pattern, description in _EVIDENCE_RE:
+            if pattern.search(cleaned):
+                return description
+        return ""
+
+    def _build_finding(
+        self,
+        url: str,
+        payload: str,
+        evidence: str,
+        *,
+        parameter: str = None,
+        header: str = None,
+    ) -> Finding:
+        vector = f"parameter '{parameter}'" if parameter else f"header '{header}'"
+        return self.create_finding(
+            "Server-Side Request Forgery (SSRF)",
+            severity=Severity.HIGH,
+            confidence=Confidence.MEDIUM,
+            url=url,
+            parameter=parameter,
+            payload=payload,
+            evidence=evidence,
+            description=(
+                f"The {vector} caused the server to fetch an internal resource. "
+                f"Evidence: {evidence}."
+            ),
+            remediation=REMEDIATION,
+            cwe="CWE-918",
+            references=REFERENCES,
+            proof_of_concept=(
+                set_query_param(url, parameter, payload)
+                if parameter
+                else f"curl -H '{header}: {payload}' {url}"
+            ),
+            extra={"vector": "parameter" if parameter else "header", "header": header},
+        )

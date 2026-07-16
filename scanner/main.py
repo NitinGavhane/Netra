@@ -1,76 +1,95 @@
 #!/usr/bin/env python3
 """
 Netra - Web Vulnerability Scanner
-Main CLI entry point
+Command-line entry point.
 """
 
+from __future__ import annotations
+
 import argparse
-import sys
-import yaml
 import logging
+import sys
 from pathlib import Path
 
+import yaml
+
 from scanner.core.engine import ScanEngine
-from scanner.utils.logger import setup_logging
 from scanner.core.target_manager import TargetManager
+from scanner.modules import available_modules
+from scanner.reporting.report_generator import ReportGenerator
+from scanner.utils.logger import setup_logging
 
-def load_config():
-    """Load configuration from YAML file"""
-    config_path = Path(__file__).parent.parent / "config" / "config.yaml"
+BANNER = r"""
+   _   _      _
+  | \ | | ___| |_ _ __ __ _   Netra - Web Vulnerability Scanner
+  |  \| |/ _ \ __| '__/ _` |  OWASP Top 10 focused
+  | |\  |  __/ |_| | | (_| |
+  |_| \_|\___|\__|_|  \__,_|  Use only against systems you are authorized to test.
+"""
+
+DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "config.yaml"
+
+
+def load_config(path: Path) -> dict:
     try:
-        with open(config_path, 'r') as f:
-            return yaml.safe_load(f)
+        with open(path, "r", encoding="utf-8") as fh:
+            return yaml.safe_load(fh) or {}
     except FileNotFoundError:
-        print(f"Configuration file not found: {config_path}")
-        sys.exit(1)
-    except yaml.YAMLError as e:
-        print(f"Error parsing configuration file: {e}")
-        sys.exit(1)
+        print(f"[!] Configuration file not found: {path}", file=sys.stderr)
+        sys.exit(2)
+    except yaml.YAMLError as exc:
+        print(f"[!] Error parsing configuration file: {exc}", file=sys.stderr)
+        sys.exit(2)
 
-def parse_args():
-    """Parse command line arguments"""
-    parser = argparse.ArgumentParser(description="Netra - Web Vulnerability Scanner")
-    parser.add_argument("target", help="URL or file containing URLs to scan")
-    parser.add_argument("-t", "--type", choices=["full", "sql", "xss", "ssrf", "nuclei"], 
-                        default="full", help="Type of scan to perform")
-    parser.add_argument("-o", "--output", default="./outputs/reports", 
-                        help="Output directory for reports")
-    parser.add_argument("-f", "--format", choices=["html", "json", "pdf"], 
-                        default="html", help="Report format")
-    parser.add_argument("-v", "--verbose", action="store_true", 
-                        help="Enable verbose output")
-    parser.add_argument("--threads", type=int, default=10, 
-                        help="Number of concurrent threads")
-    
-    return parser.parse_args()
 
-def main():
-    """Main function"""
-    args = parse_args()
-    config = load_config()
-    
-    # Setup logging
-    log_level = logging.DEBUG if args.verbose else logging.INFO
-    setup_logging(log_level)
-    
-    # Initialize target manager
-    target_manager = TargetManager(args.target)
-    targets = target_manager.get_targets()
-    
+def parse_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="netra",
+        description="Netra - a web application vulnerability scanner (OWASP Top 10).",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("target", help="Target URL, or a file containing one URL per line.")
+    parser.add_argument(
+        "-t", "--type", choices=["full", *available_modules()], default="full",
+        help="Scan type to run.",
+    )
+    parser.add_argument("-o", "--output", default="./outputs/reports",
+                        help="Directory to write the report to.")
+    parser.add_argument("-f", "--format", choices=["html", "json"], default="html",
+                        help="Report format.")
+    parser.add_argument("-c", "--config", type=Path, default=DEFAULT_CONFIG,
+                        help="Path to the YAML config file.")
+    parser.add_argument("--threads", type=int, default=None,
+                        help="Number of concurrent workers (overrides config).")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging.")
+    parser.add_argument("--no-banner", action="store_true", help="Suppress the banner.")
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    if not args.no_banner:
+        print(BANNER)
+
+    setup_logging(logging.DEBUG if args.verbose else logging.INFO)
+    config = load_config(args.config)
+
+    targets = TargetManager(args.target).get_targets()
     if not targets:
-        print("No valid targets found")
-        return
-    
-    # Initialize and run scan engine
-    engine = ScanEngine(config, args)
+        print("[!] No valid targets found.", file=sys.stderr)
+        return 1
+
+    engine = ScanEngine(config, scan_type=args.type, threads=args.threads)
     results = engine.scan(targets)
-    
-    # Generate report
-    from scanner.reporting.report_generator import ReportGenerator
+
     reporter = ReportGenerator(config, args.output, args.format)
     report_path = reporter.generate_report(results)
-    
-    print(f"Scan completed. Report saved to: {report_path}")
+
+    total = sum(len(r.findings) for r in results)
+    print(f"\n[+] Scan complete: {total} finding(s). Report saved to: {report_path}")
+    # Exit code 3 signals "findings present" for CI pipelines; 0 means clean.
+    return 3 if total else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

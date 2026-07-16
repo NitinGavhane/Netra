@@ -1,149 +1,136 @@
 """
-Nuclei Integration Module - Integrates with Nuclei for comprehensive vulnerability scanning
+Nuclei Integration Module.
+
+Shells out to ProjectDiscovery's Nuclei (if installed) and normalizes its
+JSONL output into Netra :class:`Finding` objects. If Nuclei is not present the
+module degrades gracefully by returning no findings and logging a hint.
 """
 
-import subprocess
+from __future__ import annotations
+
 import json
-import tempfile
 import os
-from typing import Dict, Any
+import shutil
+import subprocess
+import tempfile
+from typing import List, Optional
+
 from scanner.modules.base_module import BaseModule
+from scanner.reporting.models import Confidence, Finding, Severity
+
 
 class NucleiIntegrationModule(BaseModule):
+    name = "Nuclei"
+
     def __init__(self, config):
         super().__init__(config)
+        nuclei_cfg = config.get("modules", {}).get("nuclei", {})
+        self.templates_path = nuclei_cfg.get("templates_path")
+        self.rate_limit = nuclei_cfg.get("rate_limit", 150)
+        self.nuclei_timeout = nuclei_cfg.get("timeout", 5)
+        self.severity_filter = nuclei_cfg.get("severity")
         self.nuclei_path = self._find_nuclei()
-        self.templates_path = config['modules']['nuclei']['templates_path']
-    
-    def scan(self, target: str) -> Dict[str, Any]:
-        """Scan using Nuclei"""
-        findings = []
-        
+
+    def scan(self, target: str) -> List[Finding]:
         if not self.nuclei_path:
-            self.logger.error("Nuclei not found. Please install it from https://github.com/projectdiscovery/nuclei")
-            return {
-                "vulnerabilities": findings,
-                "scan_status": "failed",
-                "error": "Nuclei not installed"
-            }
-        
+            self.logger.warning(
+                "Nuclei not found on PATH; skipping. Install from "
+                "https://github.com/projectdiscovery/nuclei"
+            )
+            return []
+
+        output_file = None
         try:
-            # Create a temporary file for Nuclei output
-            with tempfile.NamedTemporaryFile(mode='w+', suffix='.json', delete=False) as temp_file:
-                output_file = temp_file.name
-            
-            # Build Nuclei command
+            fd, output_file = tempfile.mkstemp(suffix=".jsonl")
+            os.close(fd)
+
             cmd = [
                 self.nuclei_path,
-                '-u', target,
-                '-t', self.templates_path,
-                '-json',
-                '-o', output_file,
-                '-timeout', str(self.config['modules']['nuclei']['timeout']),
-                '-rate-limit', str(self.config['modules']['nuclei']['rate_limit']),
-                '-silent'
+                "-u", target,
+                "-jsonl",
+                "-o", output_file,
+                "-timeout", str(self.nuclei_timeout),
+                "-rate-limit", str(self.rate_limit),
+                "-silent",
+                "-disable-update-check",
             ]
-            
-            # Add severity filters if configured
-            if 'severity' in self.config['modules']['nuclei']:
-                cmd.extend(['-severity', self.config['modules']['nuclei']['severity']])
-            
-            self.logger.info(f"Running Nuclei command: {' '.join(cmd)}")
-            
-            # Execute Nuclei
-            process = subprocess.Popen(
-                cmd, 
-                stdout=subprocess.PIPE, 
-                stderr=subprocess.PIPE,
-                universal_newlines=True
+            if self.templates_path and os.path.exists(self.templates_path):
+                cmd += ["-t", self.templates_path]
+            if self.severity_filter:
+                cmd += ["-severity", str(self.severity_filter)]
+
+            self.logger.info("Running Nuclei: %s", " ".join(cmd))
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=self.nuclei_timeout * 60 + 60
             )
-            
-            stdout, stderr = process.communicate()
-            
-            if process.returncode != 0 and process.returncode != 1:  # Nuclei returns 1 when findings are found
-                self.logger.error(f"Nuclei execution failed: {stderr}")
-                return {
-                    "vulnerabilities": findings,
-                    "scan_status": "failed",
-                    "error": stderr
-                }
-            
-            # Parse Nuclei results
-            findings = self._parse_nuclei_results(output_file)
-            
-            # Clean up
-            os.unlink(output_file)
-            
-            return {
-                "vulnerabilities": findings,
-                "scan_status": "completed",
-                "nuclei_output": stdout
-            }
-            
-        except Exception as e:
-            self.logger.error(f"Error running Nuclei: {e}")
-            return {
-                "vulnerabilities": findings,
-                "scan_status": "failed",
-                "error": str(e)
-            }
-    
-    def _find_nuclei(self) -> str:
-        """Find Nuclei executable path"""
-        # Check common locations
-        possible_paths = [
-            "nuclei",  # In PATH
+            # Nuclei exits 0 whether or not it finds anything; treat other codes
+            # as soft failures but still try to parse whatever was written.
+            if proc.returncode not in (0, 1):
+                self.logger.error("Nuclei exited %s: %s", proc.returncode, proc.stderr.strip())
+
+            return self._parse_results(output_file)
+        except subprocess.TimeoutExpired:
+            self.logger.error("Nuclei timed out scanning %s", target)
+            return []
+        except Exception as exc:  # noqa: BLE001 - external tool, log and continue
+            self.logger.error("Error running Nuclei: %s", exc)
+            return []
+        finally:
+            if output_file and os.path.exists(output_file):
+                os.unlink(output_file)
+
+    @staticmethod
+    def _find_nuclei() -> Optional[str]:
+        found = shutil.which("nuclei")
+        if found:
+            return found
+        for candidate in (
             "/usr/local/bin/nuclei",
             "/usr/bin/nuclei",
-            "/opt/homebrew/bin/nuclei",  # Homebrew on Apple Silicon
-            os.path.expanduser("~/go/bin/nuclei")  # Go install path
-        ]
-        
-        for path in possible_paths:
-            try:
-                subprocess.run([path, '-version'], 
-                              stdout=subprocess.PIPE, 
-                              stderr=subprocess.PIPE, 
-                              check=True)
-                return path
-            except (subprocess.SubprocessError, FileNotFoundError):
-                continue
-        
+            "/opt/homebrew/bin/nuclei",
+            os.path.expanduser("~/go/bin/nuclei"),
+        ):
+            if os.path.exists(candidate):
+                return candidate
         return None
-    
-    def _parse_nuclei_results(self, output_file: str) -> list:
-        """Parse Nuclei JSON output into findings"""
-        findings = []
-        
+
+    def _parse_results(self, output_file: str) -> List[Finding]:
+        findings: List[Finding] = []
         try:
-            with open(output_file, 'r') as f:
-                for line in f:
-                    if line.strip():
-                        try:
-                            nuclei_finding = json.loads(line.strip())
-                            
-                            # Convert Nuclei finding to our format
-                            finding = self.create_finding(
-                                nuclei_finding.get('info', {}).get('name', 'Unknown Vulnerability'),
-                                {
-                                    "template": nuclei_finding.get('template', 'Unknown'),
-                                    "matcher": nuclei_finding.get('matcher-name', 'Unknown'),
-                                    "severity": nuclei_finding.get('info', {}).get('severity', 'unknown').lower(),
-                                    "description": nuclei_finding.get('info', {}).get('description', ''),
-                                    "reference": nuclei_finding.get('info', {}).get('reference', []),
-                                    "request": nuclei_finding.get('request', ''),
-                                    "response": nuclei_finding.get('response', ''),
-                                    "curl_command": nuclei_finding.get('curl-command', '')
-                                }
-                            )
-                            
-                            # Override severity from Nuclei
-                            finding['severity'] = nuclei_finding.get('info', {}).get('severity', 'unknown').lower()
-                            
-                            findings.append(finding)
-                        except json.JSONDecodeError:
-                            self.logger.warning(f"Failed to parse Nuclei output line: {line}")
+            with open(output_file, "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        raw = json.loads(line)
+                    except json.JSONDecodeError:
+                        self.logger.debug("Skipping unparsable Nuclei line: %s", line[:120])
+                        continue
+                    findings.append(self._to_finding(raw))
         except FileNotFoundError:
-            self.logger.warning(f"Nuclei output file not found: {output_file}")
-        
+            self.logger.debug("Nuclei produced no output file.")
         return findings
+
+    def _to_finding(self, raw: dict) -> Finding:
+        info = raw.get("info", {})
+        severity = Severity.from_string(info.get("severity", "info"))
+        references = info.get("reference") or []
+        if isinstance(references, str):
+            references = [references]
+
+        return self.create_finding(
+            info.get("name", "Nuclei detection"),
+            severity=severity,
+            confidence=Confidence.HIGH,
+            url=raw.get("matched-at") or raw.get("host", ""),
+            evidence=raw.get("matcher-name", ""),
+            description=info.get("description", ""),
+            remediation=info.get("remediation", ""),
+            references=references,
+            proof_of_concept=raw.get("curl-command", ""),
+            extra={
+                "template_id": raw.get("template-id", ""),
+                "tags": info.get("tags", []),
+            },
+        )

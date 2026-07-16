@@ -1,52 +1,59 @@
 """
-Target Manager - Handles parsing and management of scan targets
+Target Manager - Parses and validates scan targets.
 """
 
-import re
-from urllib.parse import urlparse, urljoin
+from __future__ import annotations
+
+import logging
 from pathlib import Path
 from typing import List
+from urllib.parse import urlparse
+
+logger = logging.getLogger(__name__)
+
 
 class TargetManager:
+    """Resolves the CLI target argument into a list of valid URLs.
+
+    Accepts either a single URL or a path to a file containing one URL per line
+    (``#`` comments and blank lines are ignored).
+    """
+
     def __init__(self, target_input: str):
         self.target_input = target_input
         self.targets = self._parse_input()
-    
+
     def _parse_input(self) -> List[str]:
-        """Parse input which could be a single URL or a file containing URLs"""
-        # Check if input is a file
-        if Path(self.target_input).is_file():
-            return self._read_targets_from_file(self.target_input)
-        else:
-            # Assume it's a single URL
-            if self._is_valid_url(self.target_input):
-                return [self.target_input]
-            else:
-                print(f"Invalid URL: {self.target_input}")
-                return []
-    
-    def _read_targets_from_file(self, file_path: str) -> List[str]:
-        """Read URLs from a file"""
-        targets = []
+        path = Path(self.target_input)
+        if path.is_file():
+            return self._read_targets_from_file(path)
+        if self._is_valid_url(self.target_input):
+            return [self.target_input]
+        logger.error("Invalid URL (expected scheme://host): %s", self.target_input)
+        return []
+
+    def _read_targets_from_file(self, path: Path) -> List[str]:
+        targets: List[str] = []
         try:
-            with open(file_path, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#') and self._is_valid_url(line):
-                        targets.append(line)
-        except Exception as e:
-            print(f"Error reading targets from file: {e}")
-        
+            for raw in path.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if self._is_valid_url(line):
+                    targets.append(line)
+                else:
+                    logger.warning("Skipping invalid URL in file: %s", line)
+        except OSError as exc:
+            logger.error("Error reading targets file %s: %s", path, exc)
         return targets
-    
-    def _is_valid_url(self, url: str) -> bool:
-        """Check if a URL is valid"""
+
+    @staticmethod
+    def _is_valid_url(url: str) -> bool:
         try:
             result = urlparse(url)
-            return all([result.scheme, result.netloc])
-        except:
+            return result.scheme in ("http", "https") and bool(result.netloc)
+        except ValueError:
             return False
-    
+
     def get_targets(self) -> List[str]:
-        """Get the parsed targets"""
         return self.targets

@@ -3,68 +3,132 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Netra Security Scan Report</title>
+    <title>{{ scanner_name }} — Security Scan Report</title>
     <style>
-        body { font-family: Arial, sans-serif; line-height: 1.6; margin: 0; padding: 20px; }
-        .header { background: #f4f4f4; padding: 20px; border-radius: 5px; margin-bottom: 20px; }
-        .summary { background: #e7f3fe; padding: 15px; border-radius: 5px; margin-bottom: 20px; }
-        .vuln { border: 1px solid #ddd; border-radius: 5px; margin-bottom: 15px; padding: 15px; }
-        .critical { border-left: 5px solid #d9534f; }
-        .high { border-left: 5px solid #f0ad4e; }
-        .medium { border-left: 5px solid #5bc0de; }
-        .low { border-left: 5px solid #5cb85c; }
-        .severity { font-weight: bold; }
-        .critical .severity { color: #d9534f; }
-        .high .severity { color: #f0ad4e; }
-        .medium .severity { color: #5bc0de; }
-        .low .severity { color: #5cb85c; }
-        table { width: 100%; border-collapse: collapse; }
-        th, td { padding: 8px; text-align: left; border-bottom: 1px solid #ddd; }
-        th { background-color: #f2f2f2; }
+        :root {
+            --critical: #b3123b; --high: #e8590c; --medium: #f08c00;
+            --low: #2f9e44; --info: #1971c2; --bg: #f5f6f8; --card: #ffffff;
+            --text: #1f2933; --muted: #626f7d; --border: #e3e6ea;
+        }
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            margin: 0; background: var(--bg); color: var(--text); line-height: 1.55;
+        }
+        .wrap { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+        header.report {
+            background: linear-gradient(135deg, #11243f, #1b3a63);
+            color: #fff; padding: 32px; border-radius: 12px; margin-bottom: 28px;
+        }
+        header.report h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .3px; }
+        header.report .meta { opacity: .85; font-size: 14px; }
+        header.report .meta span { margin-right: 18px; }
+        .cards { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 28px; }
+        .stat {
+            flex: 1 1 120px; background: var(--card); border: 1px solid var(--border);
+            border-radius: 10px; padding: 16px; text-align: center;
+        }
+        .stat .n { font-size: 28px; font-weight: 700; }
+        .stat .l { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
+        .stat.critical .n { color: var(--critical); }
+        .stat.high .n { color: var(--high); }
+        .stat.medium .n { color: var(--medium); }
+        .stat.low .n { color: var(--low); }
+        .stat.info .n { color: var(--info); }
+        h2.section { font-size: 18px; margin: 8px 0 16px; }
+        .finding {
+            background: var(--card); border: 1px solid var(--border);
+            border-left: 5px solid var(--muted); border-radius: 10px;
+            padding: 18px 20px; margin-bottom: 16px;
+        }
+        .finding.critical { border-left-color: var(--critical); }
+        .finding.high { border-left-color: var(--high); }
+        .finding.medium { border-left-color: var(--medium); }
+        .finding.low { border-left-color: var(--low); }
+        .finding.info { border-left-color: var(--info); }
+        .finding h3 { margin: 0 0 10px; font-size: 16px; }
+        .badges { margin-bottom: 12px; }
+        .badge {
+            display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase;
+            letter-spacing: .5px; padding: 3px 9px; border-radius: 20px; margin-right: 6px; color: #fff;
+        }
+        .badge.critical { background: var(--critical); }
+        .badge.high { background: var(--high); }
+        .badge.medium { background: var(--medium); }
+        .badge.low { background: var(--low); }
+        .badge.info { background: var(--info); }
+        .badge.conf { background: #495057; }
+        .badge.cwe { background: #364fc7; }
+        .kv { margin: 6px 0; font-size: 14px; word-break: break-all; }
+        .kv b { color: var(--muted); font-weight: 600; margin-right: 4px; }
+        pre {
+            background: #0d1b2a; color: #e6edf3; padding: 12px 14px; border-radius: 8px;
+            overflow-x: auto; font-size: 13px; white-space: pre-wrap; word-break: break-all;
+        }
+        .refs a { color: var(--info); font-size: 13px; display: block; }
+        .empty { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 40px; text-align: center; color: var(--muted); }
+        footer.report { margin-top: 32px; font-size: 12px; color: var(--muted); text-align: center; }
+        .disclaimer { background: #fff4e6; border: 1px solid #ffd8a8; color: #8a5300;
+            padding: 12px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 24px; }
     </style>
 </head>
 <body>
-    <div class="header">
-        <h1>Netra Security Scan Report</h1>
-        <p><strong>Scan Date:</strong> {{ scan_date }}</p>
-        <p><strong>Scanner:</strong> {{ scanner_name }} v{{ scanner_version }}</p>
+<div class="wrap">
+    <header class="report">
+        <h1>{{ scanner_name }} — Security Scan Report</h1>
+        <div class="meta">
+            <span><b>Date:</b> {{ scan_date }}</span>
+            <span><b>Version:</b> {{ scanner_version }}</span>
+            <span><b>Targets:</b> {{ targets | length }}</span>
+        </div>
+    </header>
+
+    <div class="disclaimer">
+        This report is intended for authorized security testing only. Findings are
+        automated and should be manually validated before remediation or disclosure.
     </div>
-    
-    <div class="summary">
-        <h2>Scan Summary</h2>
-        <table>
-            <tr>
-                <th>Critical</th>
-                <th>High</th>
-                <th>Medium</th>
-                <th>Low</th>
-                <th>Total</th>
-            </tr>
-            <tr>
-                <td>{{ summary.critical }}</td>
-                <td>{{ summary.high }}</td>
-                <td>{{ summary.medium }}</td>
-                <td>{{ summary.low }}</td>
-                <td>{{ summary.total }}</td>
-            </tr>
-        </table>
+
+    <div class="cards">
+        <div class="stat critical"><div class="n">{{ summary.critical }}</div><div class="l">Critical</div></div>
+        <div class="stat high"><div class="n">{{ summary.high }}</div><div class="l">High</div></div>
+        <div class="stat medium"><div class="n">{{ summary.medium }}</div><div class="l">Medium</div></div>
+        <div class="stat low"><div class="n">{{ summary.low }}</div><div class="l">Low</div></div>
+        <div class="stat info"><div class="n">{{ summary.info }}</div><div class="l">Info</div></div>
+        <div class="stat"><div class="n">{{ summary.total }}</div><div class="l">Total</div></div>
     </div>
-    
-    <h2>Vulnerabilities</h2>
-    {% for vuln in vulnerabilities %}
-    <div class="vuln {{ vuln.severity }}">
-        <h3>{{ vuln.type }} <span class="severity">({{ vuln.severity }})</span></h3>
-        <p><strong>Target:</strong> {{ vuln.target }}</p>
-        <p><strong>Module:</strong> {{ vuln.module }}</p>
-        <p><strong>Details:</strong></p>
-        <pre>{{ vuln.details | tojson(indent=2) }}</pre>
-        {% if vuln.proof_of_concept %}
-        <p><strong>Proof of Concept:</strong></p>
-        <pre>{{ vuln.proof_of_concept }}</pre>
+
+    <h2 class="section">Findings</h2>
+    {% for v in findings %}
+    <div class="finding {{ v.severity }}">
+        <h3>{{ v.type }}</h3>
+        <div class="badges">
+            <span class="badge {{ v.severity }}">{{ v.severity }}</span>
+            <span class="badge conf">Confidence: {{ v.confidence }}</span>
+            {% if v.cwe %}<span class="badge cwe">{{ v.cwe }}</span>{% endif %}
+        </div>
+        {% if v.description %}<p>{{ v.description }}</p>{% endif %}
+        <div class="kv"><b>Target:</b> {{ v.target }}</div>
+        <div class="kv"><b>Module:</b> {{ v.module }}</div>
+        {% if v.parameter %}<div class="kv"><b>Parameter:</b> {{ v.parameter }}</div>{% endif %}
+        {% if v.evidence %}<div class="kv"><b>Evidence:</b> {{ v.evidence }}</div>{% endif %}
+        {% if v.proof_of_concept %}
+        <div class="kv"><b>Proof of Concept:</b></div>
+        <pre>{{ v.proof_of_concept }}</pre>
+        {% endif %}
+        {% if v.remediation %}<div class="kv"><b>Remediation:</b> {{ v.remediation }}</div>{% endif %}
+        {% if v.references %}
+        <div class="kv"><b>References:</b></div>
+        <div class="refs">{% for ref in v.references %}<a href="{{ ref }}">{{ ref }}</a>{% endfor %}</div>
         {% endif %}
     </div>
     {% else %}
-    <p>No vulnerabilities found.</p>
+    <div class="empty">No vulnerabilities were identified in this scan.</div>
     {% endfor %}
+
+    <footer class="report">
+        Generated by {{ scanner_name }} v{{ scanner_version }}. Tip: print this page to PDF from your browser for a shareable copy.
+    </footer>
+</div>
 </body>
 </html>

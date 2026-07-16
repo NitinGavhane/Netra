@@ -4,7 +4,7 @@ general:
   name: "Netra Scanner"
   version: "1.0.0"
   max_threads: 10
-  request_timeout: 30
+  request_timeout: 15
   user_agent: "NetraSecurityScanner/1.0"
 
 scanning:
@@ -28,6 +28,7 @@ modules:
     templates_path: "./config/nuclei-templates"
     rate_limit: 150
     timeout: 5
+    severity: "critical,high,medium"
   
   zap:
     api_key: "your-zap-api-key"
